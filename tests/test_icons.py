@@ -3,14 +3,25 @@ import base64
 import json
 from pathlib import Path
 import struct
+import sys
 import unittest
 import xml.etree.ElementTree as ET
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import generate_icons
 
 
 class IconTests(unittest.TestCase):
+    def test_svg_wrapper_is_generated_from_png(self):
+        png = (ROOT / "assets" / "logo.png").read_bytes()
+        svg = generate_icons.svg_for_png(png)
+        generate_icons.validate_svg(svg, png)
+        self.assertEqual(svg, (ROOT / "assets" / "logo.svg").read_bytes())
+        name = json.loads((ROOT / "template.json").read_text())["repository"]
+        self.assertEqual(svg, (ROOT / "component" / name / "Resources" / "logo.svg").read_bytes())
+
     def test_png_is_real_rgba_and_exact_svg_payload(self):
         name = json.loads((ROOT / "template.json").read_text())["repository"]
         resources = ROOT / "component" / name / "Resources"

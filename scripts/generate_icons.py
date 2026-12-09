@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Validate the logo artwork in assets/ and copy it into the component's Resources folder."""
+"""Canonicalize logo.png, regenerate its PNG-in-SVG wrapper and copy both into Resources."""
 import argparse
 import base64
+import io
 import json
 from pathlib import Path
 import struct
@@ -12,14 +13,17 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ("logo.png", "logo.svg")
 XLINK = "{http://www.w3.org/1999/xlink}href"
+SVG_LINE_LENGTH = 76
+CANONICAL_PNG = (1024, 1024, 8, 6, 0, 0, 0)
 
 
-def validate_png(png):
-    """Require a well-formed 1024x1024 8-bit RGBA PNG; ancillary chunks are allowed."""
+def png_header(png):
+    """Validate PNG chunk structure and return the IHDR tuple."""
     if png[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("logo.png is not a PNG")
     position = 8
     kinds = []
+    header = None
     while position < len(png):
         if position + 12 > len(png):
             raise ValueError("logo.png is truncated")
@@ -31,12 +35,44 @@ def validate_png(png):
         checksum = struct.unpack(">I", png[position + 8 + length:position + 12 + length])[0]
         if checksum != zlib.crc32(kind + payload) & 0xffffffff:
             raise ValueError("logo.png has a corrupt " + kind.decode("latin-1") + " chunk")
-        if not kinds and kind == b"IHDR" and struct.unpack(">IIBBBBB", payload) != (1024, 1024, 8, 6, 0, 0, 0):
-            raise ValueError("logo.png must be 1024x1024 8-bit RGBA")
+        if not kinds and kind == b"IHDR":
+            if len(payload) != 13:
+                raise ValueError("logo.png has a malformed IHDR chunk")
+            header = struct.unpack(">IIBBBBB", payload)
         kinds.append(kind)
         position += length + 12
     if not kinds or kinds[0] != b"IHDR" or kinds[-1] != b"IEND" or b"IDAT" not in kinds:
         raise ValueError("logo.png must start with IHDR, contain IDAT and end with IEND")
+    return header
+
+
+def validate_png(png):
+    """Require a well-formed 1024x1024 8-bit RGBA PNG; ancillary chunks are allowed."""
+    if png_header(png) != CANONICAL_PNG:
+        raise ValueError("logo.png must be 1024x1024 8-bit RGBA")
+
+
+def canonical_png(png):
+    """Return canonical RGBA bytes, normalizing other PNG formats when Pillow is available."""
+    if png_header(png) == CANONICAL_PNG:
+        return png
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as error:
+        raise ValueError("logo.png must be 1024x1024 8-bit RGBA; install Pillow to normalize other PNG files") from error
+    try:
+        image = Image.open(io.BytesIO(png))
+        image.load()
+    except Exception as error:
+        raise ValueError("logo.png could not be decoded as a PNG") from error
+    resample = getattr(Image, "Resampling", Image)
+    rgba = ImageOps.pad(image.convert("RGBA"), CANONICAL_PNG[:2], method=resample.LANCZOS,
+                        color=(0, 0, 0, 0))
+    buffer = io.BytesIO()
+    rgba.save(buffer, format="PNG", compress_level=9, optimize=True)
+    candidate = buffer.getvalue()
+    validate_png(candidate)
+    return candidate
 
 
 def validate_svg(svg, png):
@@ -57,24 +93,50 @@ def validate_svg(svg, png):
         raise ValueError("logo.svg must embed exactly assets/logo.png")
 
 
+def svg_for_png(png):
+    """Return the canonical 64x64 SVG wrapper embedding png byte-for-byte."""
+    encoded = base64.b64encode(png).decode("ascii")
+    chunks = [encoded[index:index + SVG_LINE_LENGTH]
+              for index in range(0, len(encoded), SVG_LINE_LENGTH)]
+    return ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n"
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" height=\"64\" "
+            "viewport-fill-opacity=\"0\" width=\"64\" "
+            "xmlns:xlink=\"http://www.w3.org/1999/xlink\">\n\n"
+            "  <image height=\"64\" width=\"64\" x=\"0\" "
+            "xlink:href=\"data:image/png;base64," + chunks[0] + "\n"
+            + "\n".join(chunks[1:]) + "\" y=\"0\"/>\n\n</svg>\n").encode("utf-8")
+
+
 def generate(root, check=False):
     root = Path(root)
     config = json.loads((root / "template.json").read_text())
     source = root / "assets"
     directory = root / "component" / config["repository"] / "Resources"
-    png = (source / "logo.png").read_bytes()
-    svg = (source / "logo.svg").read_bytes()
-    validate_png(png)
-    validate_svg(svg, png)
+    png_path = source / "logo.png"
+    svg_path = source / "logo.svg"
+    for path in (png_path, svg_path, *(directory / name for name in NAMES)):
+        if path.is_symlink():
+            raise ValueError("icon path must not be a symlink: " + str(path))
+    if not check:
+        directory.mkdir(parents=True, exist_ok=True)
+    png = png_path.read_bytes()
+    if check:
+        validate_png(png)
+        svg = svg_path.read_bytes()
+        validate_svg(svg, png)
+    else:
+        canonical = canonical_png(png)
+        if canonical != png:
+            png_path.write_bytes(canonical)
+        png = canonical
+        svg = svg_for_png(png)
+        svg_path.write_bytes(svg)
     for name, content in zip(NAMES, (png, svg)):
         path = directory / name
-        if path.is_symlink():
-            raise ValueError("icon destination must not be a symlink: " + str(path))
         if check:
             if not path.is_file() or path.read_bytes() != content:
                 raise ValueError("icon is missing or stale: " + str(path))
         else:
-            directory.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
     return directory
 

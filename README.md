@@ -101,6 +101,11 @@ accepted release exists, through Dependency Manager. The source project is
 `component/openid/Project/openid.4DProject`. Every headless project includes
 `dependencies.json` before first open to avoid import dialogs.
 
+To change the icon, replace `assets/logo.png` and run
+`python3 scripts/generate_icons.py`; it canonicalizes non-canonical PNG input
+when Pillow is available, rebuilds `logo.svg`, and copies both into Resources.
+`--check` remains the read-only CI gate.
+
 ```sh
 python3 -m unittest discover -s tests -v
 python3 scripts/generate_icons.py --check
