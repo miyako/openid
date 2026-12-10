@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NAMES = ("logo.png", "logo.svg")
 XLINK = "{http://www.w3.org/1999/xlink}href"
 SVG_LINE_LENGTH = 76
-CANONICAL_PNG = (1024, 1024, 8, 6, 0, 0, 0)
+CANONICAL_PNG = (512, 512, 8, 6, 0, 0, 0)
 
 
 def png_header(png):
@@ -47,9 +47,9 @@ def png_header(png):
 
 
 def validate_png(png):
-    """Require a well-formed 1024x1024 8-bit RGBA PNG; ancillary chunks are allowed."""
+    """Require a well-formed 512x512 8-bit RGBA PNG; ancillary chunks are allowed."""
     if png_header(png) != CANONICAL_PNG:
-        raise ValueError("logo.png must be 1024x1024 8-bit RGBA")
+        raise ValueError("logo.png must be 512x512 8-bit RGBA")
 
 
 def canonical_png(png):
@@ -59,7 +59,7 @@ def canonical_png(png):
     try:
         from PIL import Image, ImageOps
     except ImportError as error:
-        raise ValueError("logo.png must be 1024x1024 8-bit RGBA; install Pillow to normalize other PNG files") from error
+        raise ValueError("logo.png must be 512x512 8-bit RGBA; install Pillow to normalize other PNG files") from error
     try:
         image = Image.open(io.BytesIO(png))
         image.load()
