@@ -17,7 +17,8 @@ from sign_release import release_policy
 from test_4d import test_4d
 
 
-def accept(root, repository, tool4d, tag=None, require_apple_signing=False):
+def accept(root, repository, tool4d, tag=None, require_apple_signing=False,
+           require_windows_signing=False):
     root = Path(root).resolve()
     output = root / "build/hosted-acceptance.json"
     if any(path.is_symlink() for path in (output, *output.parents)):
@@ -29,7 +30,8 @@ def accept(root, repository, tool4d, tag=None, require_apple_signing=False):
         "started_at": datetime.now(timezone.utc).isoformat(),
         "result": "failed", "finished": False, "release_ready": False,
         "steps": {name: {"status": "not_run", "reason": "not exercised"} for name in (
-            *("cli_test_" + target for target in TARGETS), "assembly", "source_host",
+            *("cli_test_" + target for target in TARGETS), "assembly", "windows_signing",
+            "source_host",
             "compile", "package", "unsigned_compiled_host", "compiled_host", "native_intel_4d", "windows_4d",
             "signing", "signing_proof", "release_download")},
     }
@@ -73,7 +75,25 @@ def accept(root, repository, tool4d, tag=None, require_apple_signing=False):
             if manifest.get("execution") != "passed":
                 raise ValueError("hosted acceptance requires native CLI execution: " + target)
             report["steps"]["cli_test_" + target] = {"status": "passed", "details": manifest}
-        step("assembly", lambda: assemble(root))
+        step("assembly", lambda: assemble(root, require_windows_signing=require_windows_signing))
+
+        def windows_signing():
+            from external_cli import digest, verify_windows_deployment
+            resource = (root / "component" / config["repository"]
+                        / "Resources/bin/Windows" / (config["cli"] + ".exe"))
+            deployed = resource.with_name(resource.name + ".signing-evidence.json")
+            if not deployed.is_file():
+                raise ValueError("assembly must deploy the centrally signed Windows executable")
+            item = verify_windows_deployment(root, resource, deployed)
+            return {"original_sha256": item["original_sha256"],
+                    "signed_sha256": item["signed_sha256"],
+                    "publisher": item["signature"]["subject"],
+                    "profile_eku": item["signature"]["profile_eku"],
+                    "evidence_sha256": digest(deployed)}
+
+        windows_signed = (root / "build/windows-signed").is_dir()
+        if require_windows_signing or windows_signed:
+            step("windows_signing", windows_signing)
         source = step("source_host", host)
         (output.parent / "source-host-status.json").write_text(json.dumps(source, indent=2) + "\n")
         step("compile", lambda: compile_component(root, tool))
@@ -145,9 +165,12 @@ def main():
     parser.add_argument("--tag", help="prefix-free SemVer version tag; no tag is created or published")
     parser.add_argument("--require-apple-signing", action="store_true",
                         help="require the Apple signing helper before exact final ZIP host acceptance")
+    parser.add_argument("--require-windows-signing", action="store_true",
+                        help="require the centrally signed Windows executable and evidence in the final ZIP")
     args = parser.parse_args()
     try:
-        report = accept(args.root, args.repository, args.tool4d, args.tag, args.require_apple_signing)
+        report = accept(args.root, args.repository, args.tool4d, args.tag,
+                        args.require_apple_signing, args.require_windows_signing)
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.exit(2, f"hosted acceptance failed (see build/hosted-acceptance.json): {error}\n")
     print(json.dumps({"artifact": report["artifact"], "finished": report["finished"],

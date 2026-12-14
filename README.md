@@ -12,6 +12,8 @@ version. Its release source is MIT licensed, with the owner's grant and
 complete [redistribution notices](docs/redistribution.md) pinned and bundled.
 Existing unsigned `v0.1.0` / `v0.1.0-rc.2` assets remain unacceptable. No runtime
 download, PATH lookup, quarantine removal or unsigned fallback is performed.
+Windows x64 releases deploy the owner's centrally Authenticode-signed bytes
+with fail-closed evidence; acquisition always keeps the pinned upstream bytes.
 
 The owner prefers **universal macOS** support with an explicit
 [platform verification policy](docs/verification-policy.md). Native ARM64

@@ -154,7 +154,7 @@ class ReleaseRefTests(unittest.TestCase):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         release = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
         self.assertEqual(sorted(path.name for path in (ROOT / ".github/workflows").iterdir()),
-                         ["ci.yml", "publish.yml"])
+                         ["ci.yml", "publish.yml", "windows-signing.yml"])
         self.assertTrue(ci.startswith("name: CI\n"))
         self.assertTrue(release.startswith("name: Publish\n"))
         self.assertIn("branches: ['**']", ci)
@@ -181,7 +181,7 @@ class ReleaseRefTests(unittest.TestCase):
         self.assertIn("fetch-depth: 0", release)
         self.assertIn("source_sha: ${{ needs.version.outputs.source_sha }}", release)
         self.assertIn("release_call: true", release)
-        self.assertEqual(release.count("ref: ${{ needs.version.outputs.source_sha }}"), 2)
+        self.assertEqual(release.count("ref: ${{ needs.version.outputs.source_sha }}"), 3)
         self.assertEqual(release.count('validate --release --tag "$RELEASE_TAG"'), 2)
         self.assertIn('--tool4d .tools/tool4d.app/Contents/MacOS/tool4d --tag "$RELEASE_TAG"', release)
         self.assertIn("--create-tag --publish", release)

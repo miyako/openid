@@ -44,10 +44,12 @@ covers both dependencies and the Go runtime, including PATENTS and embedded
 third-party licenses. See [redistribution provenance](../docs/redistribution.md)
 and [v0.2.0 evidence](../docs/acceptance.md#published-v020-asset-review).
 Neither unsigned `v0.1.0` nor `v0.1.0-rc.2` is approved. A release must have a reviewed exact
-`miyako/oidc-cli` tag/version, universal macOS and unsigned Windows x64 archive
+`miyako/oidc-cli` tag/version, universal macOS and Windows x64 archive
 names, archive and executable SHA256 values, `APPLE_NOTARIZATION.json` SHA256,
 expected Developer ID team and redistribution licenses. Permission comes from
 the explicitly published owner grant, not public repository visibility.
+Windows acquisition stays the pinned unsigned bytes; release deployment
+additionally requires the owner's central Authenticode signing evidence.
 
 The `release` object includes reviewed license records of all three kinds
 (placeholders in this schema example are deliberately invalid). Multiple
@@ -102,8 +104,9 @@ universal binary, which must pass Developer ID, hardened runtime, timestamp,
 and both-architecture signature checks **before execution**. Online
 notarization follows the explicit native-host policy below. Native
 `version` must return `protocol_version:1`, `ok:true` and the upstream version;
-component and CLI versions are independent. Windows x64 is explicitly unsigned
-and tested natively, not presented as publisher-authenticated.
+component and CLI versions are independent. Windows x64 acquisition stays
+unsigned and is tested natively; release deployment additionally requires the
+owner's central Authenticode evidence before publication.
 
 The owner explicitly approved a native Intel acquisition exception to the
 online requirement. **All** native macOS hosts still require strict

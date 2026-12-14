@@ -8,6 +8,10 @@ import shlex
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CENTRAL_SIGNING_WORKFLOW = (
+    "miyako/4d-windows-signing/.github/workflows/sign-windows.yml"
+    "@64b109de5473650452815bffe045dc2006abfaf4"
+)
 SECRETS = {
     "APPLE_DEVELOPER_ID_CERTIFICATE", "APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD",
     "KEYCHAIN_PASSWORD", "NOTARYTOOL_APPLE_ID", "NOTARYTOOL_TEAM_ID",
@@ -153,10 +157,11 @@ def validate(root=ROOT):
     external = profile == "external-oidc-cli-v1"
     folder = root / ".github/workflows"
     require(folder.is_dir() and not folder.is_symlink(), "missing workflow directory")
-    require({p.name for p in folder.iterdir()} == {"ci.yml", "publish.yml"},
-            "exactly ci.yml and publish.yml are required")
+    require({p.name for p in folder.iterdir()} == {"ci.yml", "publish.yml", "windows-signing.yml"},
+            "exactly ci.yml, publish.yml and windows-signing.yml are required")
     documents = {name: yaml_document(regular(root, ".github/workflows/" + name + ".yml"))
                  for name in ("ci", "publish")}
+    canary = yaml_document(regular(root, ".github/workflows/windows-signing.yml"))
     ci, publish = documents["ci"], documents["publish"]
     require(ci.get("name") == "CI" and publish.get("name") == "Publish", "workflow names must be CI/Publish")
     ci_trigger = ci.get("on")
@@ -188,7 +193,9 @@ def validate(root=ROOT):
             "Publish must not cancel an active publication")
     expected_jobs = {
         "ci": {"configuration": None, "native": "configuration", "assembly": ["configuration", "native"]},
-        "publish": {"version": None, "native": "version", "compile": ["version", "native"],
+        "publish": {"version": None, "native": "version", "stage-windows": "version",
+                    "sign-windows": "stage-windows",
+                    "compile": ["version", "native", "stage-windows", "sign-windows"],
                     "publish": ["version", "compile"]},
     }
     for name, document in documents.items():
@@ -197,7 +204,11 @@ def validate(root=ROOT):
         require(set(jobs) == set(expected_jobs[name]), "unsupported job graph: " + name)
         for job_name, job in jobs.items():
             require(job.get("needs") == expected_jobs[name][job_name], "missing mandatory job dependency")
-            permissions = {"contents": "write"} if name == "publish" and job_name in {"version", "publish"} else None
+            permissions = None
+            if name == "publish" and job_name in {"version", "publish"}:
+                permissions = {"contents": "write"}
+            elif name == "publish" and job_name == "sign-windows":
+                permissions = {"contents": "read", "actions": "read", "id-token": "write"}
             require(job.get("permissions") == permissions, "unexpected job write permission")
             require(name != "publish" or "if" not in job, "Publish jobs cannot bypass acceptance")
             require("continue-on-error" not in job, "job failure bypass prohibited")
@@ -255,12 +266,115 @@ def validate(root=ROOT):
                 "acceptance must follow effective signing policy")
         require(("--require-apple-signing" in step["run"]) == (enabled == "true"),
                 "signing cannot be downgraded")
+        require(("--require-windows-signing" in step["run"]) == (enabled == "true"),
+                "central Windows signing cannot be downgraded")
         expected = ('python scripts/accept_hosted.py --repository "$GITHUB_REPOSITORY" '
                     '--tool4d .tools/tool4d.app/Contents/MacOS/tool4d --tag "$RELEASE_TAG"'
-                    + (" --require-apple-signing" if enabled == "true" else ""))
+                    + (" --require-apple-signing --require-windows-signing" if enabled == "true" else ""))
         invocation(step, expected, "final package acceptance")
         require(step.get("env", {}) == ({key: "${{ secrets." + key + " }}" for key in SECRETS}
                                        if enabled == "true" else {}), "signing secret contract changed")
+    signed_download = [step for step in compile_job["steps"]
+                       if step.get("uses") == "actions/download-artifact@v4"
+                       and "artifact-ids" in step.get("with", {})]
+    require(len(signed_download) == 1
+            and signed_download[0]["with"].get("artifact-ids")
+            == "${{ needs.sign-windows.outputs.signed-artifact-id }}"
+            and signed_download[0]["with"].get("path") == "build/windows-signed-raw"
+            and signed_download[0]["with"].get("merge-multiple") is True,
+            "the central signed artifact must be downloaded by exact artifact ID")
+    verification = command(compile_job, "scripts/verify_signed_windows_artifact.py")
+    require(verification[1].get("env", {}).get("GH_TOKEN") == "${{ github.token }}"
+            and verification[1].get("env", {}).get("SIGNED_ARTIFACT_ID")
+            == "${{ needs.sign-windows.outputs.signed-artifact-id }}"
+            and verification[1].get("env", {}).get("UNSIGNED_ARTIFACT_ID")
+            == "${{ needs.stage-windows.outputs.artifact-id }}",
+            "central Windows signing verification must bind the exact run artifacts")
+    staging = [step for step in compile_job["steps"]
+               if "build/windows-signed/" in step.get("run", "")]
+    require(len(staging) == 1 and all(needle in staging[0]["run"] for needle in (
+        "cp build/windows-signed-raw/signed/oidc-cli.exe build/windows-signed/oidc-cli.exe",
+        "cp build/windows-signed-raw/evidence.json build/windows-signed/oidc-cli.exe.signing-evidence.json",
+        "chmod 0755 build/windows-signed/oidc-cli.exe")),
+        "staging must deploy the signed executable and evidence without modification")
+    require(compile_job["steps"].index(signed_download[0]) < verification[0]
+            and verification[0] < compile_job["steps"].index(staging[0])
+            and compile_job["steps"].index(staging[0]) < compile_job["steps"].index(acceptance[0]),
+            "Windows signing must be verified and staged before any acceptance")
+    require(canary.get("name") == "Windows signing canary",
+            "the canary workflow name must identify the manual Windows signing canary")
+    require(canary.get("on") == {"workflow_dispatch": None},
+            "the Windows signing canary must be manual dispatch only")
+    require(canary.get("permissions") == {},
+            "the Windows signing canary must not grant default workflow permissions")
+    require(canary.get("concurrency") == {
+                "group": "openid-windows-signing-${{ github.ref }}", "cancel-in-progress": False},
+            "the Windows signing canary must not cancel an active signing run")
+    canary_jobs = canary.get("jobs") or {}
+    require(set(canary_jobs) == {"acquire", "sign", "verify"}, "unsupported canary job graph")
+    require(canary_jobs["sign"].get("needs") == "acquire"
+            and canary_jobs["verify"].get("needs") == ["acquire", "sign"],
+            "canary jobs must follow the acquire/sign/verify dependency graph")
+    guard = ("github.repository == 'miyako/openid' && github.repository_id == '1454174084' && "
+             "github.repository_owner_id == '1725068' && github.ref == 'refs/heads/main'")
+    for job_name, job in canary_jobs.items():
+        require(job.get("if") == guard, "canary jobs must guard the reviewed repository identity")
+        require("continue-on-error" not in job, "job failure bypass prohibited")
+        for step in job.get("steps", []):
+            require("continue-on-error" not in step, "step failure bypass prohibited")
+    require(canary_jobs["acquire"].get("permissions") == {"contents": "read"}
+            and canary_jobs["sign"].get("permissions")
+            == {"contents": "read", "actions": "read", "id-token": "write"}
+            and canary_jobs["verify"].get("permissions") == {"actions": "read", "contents": "read"},
+            "canary job permissions must be least privilege")
+    require(canary_jobs["acquire"].get("runs-on") == "windows-2022"
+            and canary_jobs["sign"].get("uses") == CENTRAL_SIGNING_WORKFLOW
+            and canary_jobs["verify"].get("runs-on") == "ubuntu-24.04",
+            "canary acquisition must run on native Windows and sign through the pinned central workflow")
+    require(canary_jobs["sign"].get("with") == {
+                "unsigned-artifact-id": "${{ needs.acquire.outputs.artifact-id }}",
+                "unsigned-artifact-digest": "${{ needs.acquire.outputs.artifact-digest }}"},
+            "the central signing call must bind the exact unsigned artifact outputs")
+    canary_acquire = canary_jobs["acquire"]["steps"]
+    acquisition = [step for step in canary_acquire if "external_cli.py" in step.get("run", "")]
+    require(len(acquisition) == 1 and acquisition[0].get("shell") == "bash"
+            and acquisition[0].get("env", {}).get("CLI_TARGET") == "windows-x64",
+            "canary acquisition must use the reviewed external CLI adapter")
+    invocation(acquisition[0], 'python scripts/external_cli.py acquire --target "$CLI_TARGET"',
+               "canary external acquisition")
+    uploads = [step for step in canary_acquire if step.get("uses") == "actions/upload-artifact@v4"]
+    require(len(uploads) == 1 and uploads[0].get("id") == "unsigned"
+            and uploads[0]["with"].get("name") == "windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}"
+            and uploads[0]["with"].get("path") == "build/windows-x64/oidc-cli.exe"
+            and uploads[0]["with"].get("retention-days") == 1
+            and uploads[0]["with"].get("compression-level") == 0
+            and uploads[0]["with"].get("if-no-files-found") == "error",
+            "the canary must upload the raw unsigned executable without recompression")
+    require(canary_jobs["acquire"].get("outputs") == {
+                "artifact-id": "${{ steps.unsigned.outputs.artifact-id }}",
+                "artifact-digest": "${{ steps.unsigned.outputs.artifact-digest }}"},
+            "canary acquisition must hand the exact artifact identity to signing")
+    canary_verify = canary_jobs["verify"]
+    require(canary_verify.get("env") == {
+                "SIGNED_ARTIFACT_ID": "${{ needs.sign.outputs.signed-artifact-id }}",
+                "SIGNED_ARTIFACT_DIGEST": "${{ needs.sign.outputs.signed-artifact-digest }}",
+                "UNSIGNED_ARTIFACT_ID": "${{ needs.acquire.outputs.artifact-id }}",
+                "UNSIGNED_ARTIFACT_DIGEST": "${{ needs.acquire.outputs.artifact-digest }}"},
+            "canary verification must consume the reusable-workflow outputs")
+    downloads = [step for step in canary_verify.get("steps", [])
+                 if step.get("uses") == "actions/download-artifact@v4"]
+    require(len(downloads) == 1 and downloads[0]["with"].get("artifact-ids")
+            == "${{ needs.sign.outputs.signed-artifact-id }}"
+            and downloads[0]["with"].get("path") == "signed-artifact"
+            and downloads[0]["with"].get("merge-multiple") is True,
+            "the canary must download the exact signed artifact by ID")
+    final = [step for step in canary_verify.get("steps", [])
+             if "verify_signed_windows_artifact.py" in step.get("run", "")]
+    require(len(final) == 1 and final[0].get("run") == "python3 scripts/verify_signed_windows_artifact.py signed-artifact"
+            and final[0].get("env", {}).get("GH_TOKEN") == "${{ github.token }}",
+            "canary verification must run the fail-closed verification script")
+    require(re.findall(r"secrets\.([A-Z_]+)", json.dumps(canary)) == [],
+            "the Windows signing canary must never reference credentials")
     for name, document in documents.items():
         references = re.findall(r"secrets\.([A-Z_]+)", json.dumps(document))
         require(sorted(references) == (sorted(SECRETS) if name == "publish" else []),
@@ -350,7 +464,7 @@ def validate(root=ROOT):
                 "install pinned parser before contract validation")
     for helper in ("workflow_contract.py", "bump_release.py", "ci_config.py", "build_cli.py",
                    "accept_hosted.py", "sign_release.py", "release_assets.py", "release_ref.py",
-                   "set-release-secrets.sh"):
+                   "verify_signed_windows_artifact.py", "set-release-secrets.sh"):
         regular(root, "scripts/" + helper)
     if (root / "release-policy.json").exists():
         regular(root, "release-policy.json")

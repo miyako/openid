@@ -37,6 +37,10 @@ assembly. Actual downloaded same-commit manifests contain:
 | macOS ARM64 | passed | passed | passed | Version, timeout and SIGTERM cancellation passed |
 | Windows x64 | not_applicable | not_applicable | not_applicable | Version and timeout passed; POSIX SIGTERM explicitly skipped |
 
+That run predates the central Windows signing deployment tier: it exercised
+only the unsigned acquisition tier, and its results remain the actual Windows
+CLI evidence on record until a first signed release run is published.
+
 Assembly on ARM64 independently rechecked the identical universal bytes with
 the ARM64 online requirement. That does not relabel Intel's `not_run` tier.
 The local Python suite ran **232 tests: 229 passed, 3 native-only skips** under
@@ -100,7 +104,9 @@ Real source/compiled fixtures distinguish:
 Native Windows/Intel 4D, Auth0/browser/MFA, Dependency Manager downloaded
 release installation, outer signed/stapled DMG and 4D Client/Server login are
 separate checks. Do not infer them from Apple Silicon tool4d or native CLI
-execution. Windows CLI has no configured Authenticode signing.
+execution. Windows CLI acquisition performs no local Authenticode signing;
+releases additionally deploy the owner's centrally signed bytes with fail-closed
+evidence (see the deployment tier in `docs/verification-policy.md`).
 
 Save actual run reports under ignored `build/`, keeping source-host,
 compile and compiled-host evidence distinct. A green test suite or compiler

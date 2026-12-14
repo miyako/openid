@@ -110,6 +110,14 @@ def verify_assets(root, repository, tag, revision, apple_signing=False):
                    or not re.fullmatch(r"[0-9a-f]{64}", compiled[field])
                    for field in ("input_sha256", "output_sha256"))):
         raise ValueError("both compiler targets and input/output provenance are required")
+    if config.get("cli_source") == "external-oidc-cli-v1":
+        signing_details = passed("windows_signing")
+        if (not isinstance(signing_details, dict)
+                or not re.fullmatch(r"[0-9a-f]{64}", signing_details.get("signed_sha256", ""))
+                or signing_details.get("signed_sha256") == signing_details.get("original_sha256")
+                or not isinstance(signing_details.get("publisher"), str)
+                or not signing_details.get("profile_eku")):
+            raise ValueError("release requires passed central Windows Authenticode evidence")
     source = source_digest(root)
     for target in TARGETS:
         manifest = passed("cli_test_" + target)
@@ -153,7 +161,10 @@ def verify_assets(root, repository, tag, revision, apple_signing=False):
         paths.append(path)
     if config.get("cli_source") == "external-oidc-cli-v1":
         from external_cli import verify_bundle
-        verify_bundle(root, paths[0], config["repository"])
+        evidence_sha256 = verify_bundle(root, paths[0], config["repository"])
+        signing_details = passed("windows_signing")
+        if signing_details.get("evidence_sha256") != evidence_sha256:
+            raise ValueError("bundled central Windows evidence differs from accepted evidence")
     if apple_signing:
         unsigned = report.get("unsigned_artifact")
         if (not isinstance(unsigned, dict) or unsigned.get("path") != expected[0]
@@ -182,6 +193,8 @@ def publish(root, repository, tag, revision, apple_signing=False, *, create_tag=
         + ("macOS CLI and native libraries are Developer ID signed; the DMG is notarized and stapled. "
            "The dependency-manager ZIP was repacked from that final mounted DMG. "
            if apple_signing else "Unsigned release; no Apple credentials were used. ")
+        + "The Windows x64 CLI is Authenticode-signed by the owner's central signing service; "
+        "bundled evidence binds the signed bytes to the reviewed upstream v0.2.0 executable. "
         + "Adjacent acceptance evidence binds the assets, source revision, native manifests and host reports. "
         "Native Intel/Windows 4D and installed-release download checks remain separate observations.")
     subprocess.run(["gh", "release", "create", tag, *(str(path) for path in assets),

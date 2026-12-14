@@ -20,7 +20,11 @@ deliberate external pinned-asset adapter.** Do not run initialize/rename again.
   before extraction; reject symlinks, traversal, extra entries and mixed inputs.
 - Preserve notarized Developer ID CLI bytes and mode. Never lipo, re-sign or
   remove quarantine from the external macOS executable. No unsigned fallback.
-  Windows x64 has no configured Authenticode signing; do not claim otherwise.
+  Windows x64 acquisition keeps the reviewed unsigned pinned bytes; releases
+  additionally deploy the owner's centrally Authenticode-signed executable only
+  through the pinned `miyako/4d-windows-signing` service, with fail-closed
+  evidence binding those signed bytes to the exact pinned upstream bytes and
+  publisher identity. No local signing or re-signing of upstream bytes.
 - Universal macOS is the owner-approved deployment scope. Only actual native
   Intel acquisition uses the explicit reviewed receipt-only notarization tier:
   strict all-slice crypto/Developer ID/team/runtime/timestamp checks and the
@@ -56,7 +60,8 @@ Keep actual compiler input/output digest provenance, source-stripped packed
 modes. Test the exact final unpacked `.4dbase` in compiled mode. Recompile after
 input changes. Preserve source/compile/final-host reports separately.
 
-Keep exactly CI and manual Publish workflows, prefix-free component SemVer
+Keep exactly CI, manual Publish and the manual Windows signing canary
+workflows, prefix-free component SemVer
 tags, bounded bump semantics and fail-closed acceptance/signing. An independently
 versioned upstream CLI must not be rewritten by component version bumps.
 The signed/notarized/stapled outer DMG path must preserve the CLI signature.
