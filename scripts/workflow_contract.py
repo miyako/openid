@@ -193,7 +193,7 @@ def validate(root=ROOT):
             "Publish must not cancel an active publication")
     expected_jobs = {
         "ci": {"configuration": None, "native": "configuration", "assembly": ["configuration", "native"]},
-        "publish": {"version": None, "native": "version", "stage-windows": "version",
+        "publish": {"version": None, "native": "version", "stage-windows": ["version", "native"],
                     "sign-windows": "stage-windows",
                     "compile": ["version", "native", "stage-windows", "sign-windows"],
                     "publish": ["version", "compile"]},

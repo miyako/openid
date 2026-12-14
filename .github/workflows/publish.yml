@@ -87,7 +87,7 @@ jobs:
       release_call: true
 
   stage-windows:
-    needs: version
+    needs: [version, native]
     runs-on: ubuntu-24.04
     outputs:
       artifact-id: ${{ steps.unsigned.outputs.artifact-id }}

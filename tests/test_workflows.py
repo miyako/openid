@@ -147,6 +147,7 @@ class WorkflowTests(unittest.TestCase):
             ("publish", lambda d: d["jobs"]["native"]["with"].update(source_sha="main")),
             ("publish", lambda d: d["jobs"]["native"]["with"].update(release_call=False)),
             ("publish", lambda d: d["jobs"]["compile"].update(needs=["version"])),
+            ("publish", lambda d: d["jobs"]["stage-windows"].update(needs="version")),
             ("publish", lambda d: d["jobs"]["compile"].update({"if": "false"})),
             ("ci", lambda d: d.update(permissions={"contents": "write"})),
             ("ci", lambda d: d["jobs"]["native"].update({"continue-on-error": True})),
