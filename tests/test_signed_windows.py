@@ -146,30 +146,67 @@ class SignedWindowsTests(unittest.TestCase):
 
     def test_artifact_layout_and_full_run_binding(self):
         base, expected = self.artifact()
-        evidence = signing._verify_artifact_files(base, expected, pinned_upstream_sha256=self.pinned)
+        evidence = signing._verify_artifact_files(
+            base, expected, pinned_upstream_sha256=self.pinned, artifact_attempt="1")
         self.assertEqual(evidence["source"]["commit"], "b" * 40)
         self.assertEqual(evidence["source"]["artifact_sha256"],
                          expected["unsigned_artifact_digest"])
 
+    def test_evidence_attempt_binds_to_the_artifact_upload_attempt(self):
+        base, expected = self.artifact()
+        evidence = signing._verify_artifact_files(
+            base, expected, pinned_upstream_sha256=self.pinned, artifact_attempt="1")
+        self.assertEqual(evidence["source"]["run_attempt"], 1)
+        for artifact_attempt in ("2", "3", "b", "", None):
+            with self.subTest(artifact_attempt=artifact_attempt), \
+                    self.assertRaises(ValueError):
+                signing._verify_artifact_files(
+                    base, expected, pinned_upstream_sha256=self.pinned,
+                    artifact_attempt=artifact_attempt)
+
+    def test_artifact_metadata_accepts_earlier_attempts_of_the_same_run(self):
+        def metadata(name):
+            return {
+                "id": "456", "name": name, "expired": False, "digest": "0" * 64,
+                "workflow_run": {"id": "123", "head_sha": "b" * 40,
+                                 "repository_id": signing.REPOSITORY_ID},
+            }
+
+        self.assertEqual(signing._verify_artifact_metadata(
+            metadata("windows-signed-123-2"),
+            {"run_id": "123", "run_attempt": "3", "head_sha": "b" * 40,
+             "artifact_id": "456", "artifact_digest": "0" * 64}), "2")
+        for name in ("windows-signed-123-4", "windows-signed-999-2",
+                     "windows-signed-123", "windows-unsigned-123-2", "other"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                signing._verify_artifact_metadata(
+                    metadata(name),
+                    {"run_id": "123", "run_attempt": "3", "head_sha": "b" * 40,
+                     "artifact_id": "456", "artifact_digest": "0" * 64})
+
     def test_artifact_rejects_unbound_runs_and_tampered_layouts(self):
-        for field, value in (("run_id", "999"), ("run_attempt", "2"), ("head_sha", "c" * 40),
+        for field, value in (("run_id", "999"), ("head_sha", "c" * 40),
                              ("unsigned_artifact_id", "999"),
                              ("unsigned_artifact_digest", hashlib.sha256(b"other").hexdigest())):
             base, expected = self.artifact({field: value})
             with self.subTest(binding=field), self.assertRaises(ValueError):
-                signing._verify_artifact_files(base, expected, pinned_upstream_sha256=self.pinned)
+                signing._verify_artifact_files(
+                    base, expected, pinned_upstream_sha256=self.pinned, artifact_attempt="1")
         base, expected = self.artifact()
         (base / "signed" / signing.EXECUTABLE).write_bytes(b"tampered")
         with self.subTest("signed-bytes"), self.assertRaises(ValueError):
-            signing._verify_artifact_files(base, expected, pinned_upstream_sha256=self.pinned)
+            signing._verify_artifact_files(
+                base, expected, pinned_upstream_sha256=self.pinned, artifact_attempt="1")
         (base / "signed" / signing.EXECUTABLE).write_bytes(self.signed)
         (base / "extra.txt").write_text("unexpected", encoding="utf-8")
         with self.subTest("layout"), self.assertRaises(ValueError):
-            signing._verify_artifact_files(base, expected, pinned_upstream_sha256=self.pinned)
+            signing._verify_artifact_files(
+                base, expected, pinned_upstream_sha256=self.pinned, artifact_attempt="1")
         (base / "extra.txt").unlink()
         (base / "original" / signing.EXECUTABLE).write_bytes(self.signed)
         with self.subTest("original-must-be-pinned"), self.assertRaises(ValueError):
-            signing._verify_artifact_files(base, expected, pinned_upstream_sha256=self.pinned)
+            signing._verify_artifact_files(
+                base, expected, pinned_upstream_sha256=self.pinned, artifact_attempt="1")
 
     def test_missing_environment_fails_closed(self):
         with patch.dict(os.environ, {}, clear=True):

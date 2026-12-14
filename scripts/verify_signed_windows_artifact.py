@@ -151,16 +151,29 @@ def _verify_run(run, expected):
 
 
 def _verify_artifact_metadata(artifact, expected):
+    """Return the run attempt the signed artifact was uploaded in.
+
+    A "re-run failed jobs" attempt reuses the signing outputs of the earlier
+    attempt that uploaded the artifact, so the artifact attempt may be lower
+    than the current GITHUB_RUN_ATTEMPT. The attempt number carries no trust:
+    the run id, head SHA, repository and digest bindings below keep the
+    artifact pinned to this exact run, so any earlier attempt of this run is
+    accepted and later ones are rejected.
+    """
     if not isinstance(artifact, dict) or not isinstance(
         artifact.get("workflow_run"), dict
     ):
         _fail("Signed artifact metadata is malformed")
+    name_match = re.fullmatch(
+        rf"windows-signed-{re.escape(str(expected['run_id']))}-([0-9]+)",
+        str(artifact.get("name") or ""),
+    )
     workflow_run = artifact.get("workflow_run") or {}
     if (
-        str(artifact.get("id")) != expected["artifact_id"]
+        name_match is None
+        or int(name_match.group(1)) > int(expected["run_attempt"])
+        or str(artifact.get("id")) != expected["artifact_id"]
         or artifact.get("expired")
-        or artifact.get("name")
-        != f"windows-signed-{expected['run_id']}-{expected['run_attempt']}"
         or normalize_digest(artifact.get("digest"))
         != normalize_digest(expected["artifact_digest"])
         or str(workflow_run.get("id")) != expected["run_id"]
@@ -168,9 +181,10 @@ def _verify_artifact_metadata(artifact, expected):
         or str(workflow_run.get("repository_id")) != REPOSITORY_ID
     ):
         _fail("Signed artifact metadata does not match this run and reusable-workflow output")
+    return name_match.group(1)
 
 
-def _verify_artifact_files(root, expected, *, pinned_upstream_sha256):
+def _verify_artifact_files(root, expected, *, pinned_upstream_sha256, artifact_attempt):
     root = Path(root)
     if not root.is_dir():
         _fail("Signed artifact download directory is missing")
@@ -190,7 +204,7 @@ def _verify_artifact_files(root, expected, *, pinned_upstream_sha256):
         not isinstance(source, dict)
         or source.get("commit") != expected["head_sha"]
         or str(source.get("run_id")) != expected["run_id"]
-        or str(source.get("run_attempt")) != expected["run_attempt"]
+        or str(source.get("run_attempt")) != str(artifact_attempt)
         or str(source.get("artifact_id")) != expected["unsigned_artifact_id"]
         or normalize_digest(source.get("artifact_sha256"))
         != normalize_digest(expected["unsigned_artifact_digest"])
@@ -237,13 +251,14 @@ def main():
             token,
             f"/repos/{REPOSITORY}/actions/artifacts/{expected['artifact_id']}",
         )
-        _verify_artifact_metadata(artifact, expected)
+        artifact_attempt = _verify_artifact_metadata(artifact, expected)
         evidence = _verify_artifact_files(
             sys.argv[1],
             expected,
             pinned_upstream_sha256=_pinned_upstream_sha256(
                 Path(__file__).resolve().parents[1]
             ),
+            artifact_attempt=artifact_attempt,
         )
         item = evidence["files"][0]
         print(
