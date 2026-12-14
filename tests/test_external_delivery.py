@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+for entry in (str(ROOT / "tests"), str(ROOT / "scripts")):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
 import accept_hosted
 import build_provenance
 import ci_config
@@ -34,7 +36,8 @@ class ExternalDeliveryTests(unittest.TestCase):
         self.windows = self.fixture.windows.with_name("oidc-cli.exe")
         self.fixture.windows.rename(self.windows)
         shutil.copytree(ROOT / "scripts/licenses", self.root / "scripts/licenses")
-        for name in ("external_cli.py", "build_cli.py", "build_provenance.py"):
+        for name in ("external_cli.py", "build_cli.py", "build_provenance.py",
+                     "verify_signed_windows_artifact.py"):
             shutil.copy2(ROOT / "scripts" / name, self.root / "scripts" / name)
         self.pin = json.loads((ROOT / "scripts/oidc-cli-pin.json").read_text())
         self.release = self.pin["release"]
@@ -128,6 +131,16 @@ class ExternalDeliveryTests(unittest.TestCase):
             self.assertEqual(step["details"]["external"]["verification"], external_cli.verification_evidence(target))
 
     def test_release_verifier_rejects_missing_or_misrepresented_native_tiers(self):
+        import verify_signed_windows_artifact as central_signing
+        from test_signed_windows import deployment_evidence, signed_fixture_bytes
+        signed_windows = signed_fixture_bytes(self.windows.read_bytes())
+        windows_resource = self.fixture.component / "Resources/bin/Windows/oidc-cli.exe"
+        windows_resource.write_bytes(signed_windows)
+        windows_resource.chmod(0o755)
+        deployed_evidence = windows_resource.with_name(windows_resource.name + ".signing-evidence.json")
+        deployed_evidence.write_text(json.dumps(deployment_evidence(
+            signed_windows, self.release["assets"]["windows-x64"]["binary_sha256"])))
+        self.fixture.write_status()
         with patch.object(external_cli, "signature_check"):
             archive = self.fixture.package()
         revision = "a" * 40
@@ -160,7 +173,13 @@ class ExternalDeliveryTests(unittest.TestCase):
             "source_host": {"status": "passed", "details": source},
             "compiled_host": {"status": "passed", "details": compiled},
             "unsigned_compiled_host": {"status": "passed", "details": compiled},
-            "signing": {"status": "passed"}, "signing_proof": {"status": "passed", "details": proof}}
+            "signing": {"status": "passed"}, "signing_proof": {"status": "passed", "details": proof},
+            "windows_signing": {"status": "passed", "details": {
+                "original_sha256": self.release["assets"]["windows-x64"]["binary_sha256"],
+                "signed_sha256": external_cli.digest(windows_resource),
+                "publisher": central_signing.PUBLISHER_SUBJECT,
+                "profile_eku": central_signing.PROFILE_EKU,
+                "evidence_sha256": external_cli.digest(deployed_evidence)}}}
         for target in ci_config.TARGETS:
             manifest = json.loads(self.manifest(target).read_text())
             manifest["commit"] = revision
@@ -179,6 +198,19 @@ class ExternalDeliveryTests(unittest.TestCase):
 
         self.assertEqual(len(verify()), 4)
         original = copy.deepcopy(report)
+        for mutate, pattern in (
+                (lambda: report["steps"].__setitem__(
+                    "windows_signing", {"status": "not_run"}), "required acceptance step"),
+                (lambda: report["steps"]["windows_signing"]["details"].__setitem__(
+                    "evidence_sha256", "0" * 64), "bundled central Windows evidence"),
+                (lambda: report["steps"]["windows_signing"]["details"].__setitem__(
+                    "signed_sha256", report["steps"]["windows_signing"]["details"]["original_sha256"]),
+                 "central Windows Authenticode evidence")):
+            report = copy.deepcopy(original)
+            mutate()
+            with self.subTest(step="windows_signing"), self.assertRaisesRegex(ValueError, pattern):
+                verify()
+        report = copy.deepcopy(original)
         for target in ci_config.TARGETS:
             del report["steps"]["cli_test_" + target]
             with self.subTest(target=target), self.assertRaisesRegex(ValueError, "required acceptance step"):

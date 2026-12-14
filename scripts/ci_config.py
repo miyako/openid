@@ -101,7 +101,7 @@ def matrix(config):
     ]}
 
 
-def assemble(root=ROOT):
+def assemble(root=ROOT, *, require_windows_signing=False):
     from build_provenance import verify
     root = Path(root)
     config = load_config(root, initialized=True, repository=os.environ.get("GITHUB_REPOSITORY"))
@@ -126,7 +126,24 @@ def assemble(root=ROOT):
         for target, path in zip(TARGETS, inputs):
             verify_binary(root, path, target)
         shutil.copy2(inputs[0], mac)
-        shutil.copy2(inputs[2], windows)
+        signed_dir = root / "build/windows-signed"
+        signed_exe = signed_dir / (config["cli"] + ".exe")
+        signed_evidence = signed_exe.with_name(signed_exe.name + ".signing-evidence.json")
+        if signed_exe.is_file() or signed_evidence.is_file():
+            from external_cli import verify_windows_deployment
+            if (not signed_exe.is_file() or not signed_evidence.is_file()
+                    or signed_exe.is_symlink() or signed_evidence.is_symlink()
+                    or signed_exe.parent.resolve() != signed_dir.resolve()
+                    or signed_evidence.parent.resolve() != signed_dir.resolve()):
+                raise ValueError("signed Windows deployment requires the executable and central evidence")
+            verify_windows_deployment(root, signed_exe, signed_evidence)
+            shutil.copy2(signed_exe, windows)
+            shutil.copy2(signed_evidence,
+                         windows.with_name(windows.name + ".signing-evidence.json"))
+        elif require_windows_signing:
+            raise ValueError("release assembly requires the centrally signed Windows executable")
+        else:
+            shutil.copy2(inputs[2], windows)
         # Actions artifacts drop POSIX modes; restore the reviewed archive's 0755.
         mac.chmod(0o755)
         windows.chmod(0o755)

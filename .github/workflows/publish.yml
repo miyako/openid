@@ -86,8 +86,43 @@ jobs:
       source_sha: ${{ needs.version.outputs.source_sha }}
       release_call: true
 
+  stage-windows:
+    needs: version
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.source_sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-windows-x64
+          path: build/windows-x64
+      - name: Upload the raw unsigned executable
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/windows-x64/oidc-cli.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign-windows:
+    needs: stage-windows
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.stage-windows.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.stage-windows.outputs.artifact-digest }}
+
   compile:
-    needs: [version, native]
+    needs: [version, native, stage-windows, sign-windows]
     runs-on: macos-15
     env:
       FOURD_ENABLED: ${{ vars.FOURD_ENABLED }}
@@ -115,6 +150,27 @@ jobs:
         with:
           name: cli-windows-x64
           path: build/windows-x64
+      - name: Download central signed Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.sign-windows.outputs.signed-artifact-id }}
+          path: build/windows-signed-raw
+          merge-multiple: true
+      - name: Verify central signing evidence and exact pinned upstream binding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_ARTIFACT_ID: ${{ needs.sign-windows.outputs.signed-artifact-id }}
+          SIGNED_ARTIFACT_DIGEST: ${{ needs.sign-windows.outputs.signed-artifact-digest }}
+          UNSIGNED_ARTIFACT_ID: ${{ needs.stage-windows.outputs.artifact-id }}
+          UNSIGNED_ARTIFACT_DIGEST: ${{ needs.stage-windows.outputs.artifact-digest }}
+        run: python scripts/verify_signed_windows_artifact.py build/windows-signed-raw
+      - name: Stage the signed Windows executable and central evidence
+        run: |
+          mkdir -p build/windows-signed
+          cp build/windows-signed-raw/signed/oidc-cli.exe build/windows-signed/oidc-cli.exe
+          cp build/windows-signed-raw/evidence.json build/windows-signed/oidc-cli.exe.signing-evidence.json
+          chmod 0755 build/windows-signed/oidc-cli.exe
+          chmod 0644 build/windows-signed/oidc-cli.exe.signing-evidence.json
       - name: Download SHA-256-verified tool4D
         run: python scripts/ci_config.py download-tool4d
       - name: Build and accept unsigned component without Apple secrets
@@ -135,7 +191,7 @@ jobs:
         run: >-
           python scripts/accept_hosted.py --repository "$GITHUB_REPOSITORY"
           --tool4d .tools/tool4d.app/Contents/MacOS/tool4d --tag "$RELEASE_TAG"
-          --require-apple-signing
+          --require-apple-signing --require-windows-signing
       - uses: actions/upload-artifact@v4
         with:
           name: compiled-release

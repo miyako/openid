@@ -340,16 +340,42 @@ def verify_binary(root, binary, target):
         signature_check(binary, release["apple_team_id"], production=True)
 
 
+def verify_windows_deployment(root, signed_exe, evidence_path):
+    """Deployment tier: central Authenticode signature over the exact pinned bytes.
+
+    Acquisition keeps the reviewed unsigned upstream bytes; releases deploy the
+    centrally signed executable only with evidence binding it back to those
+    exact pinned bytes, the pinned central policy and publisher identity.
+    """
+    from verify_signed_windows_artifact import verify_evidence_bytes
+
+    release = load_pin(root)
+    evidence = json_object(regular(evidence_path).read_text())
+    return verify_evidence_bytes(
+        evidence,
+        regular(signed_exe).read_bytes(),
+        pinned_upstream_sha256=release["assets"]["windows-x64"]["binary_sha256"],
+    )
+
+
 def verify_bundle(root, archive, repository):
-    """Publication runs on Linux: bind embedded bytes, not a local replacement."""
+    """Publication runs on Linux: bind embedded bytes, not a local replacement.
+
+    The bundled Windows executable must be the centrally signed bytes whose
+    evidence still binds the reviewed pinned upstream digest; the macOS
+    executable must remain the original reviewed Developer ID bytes.
+    """
+    from verify_signed_windows_artifact import verify_evidence_bytes
+
     release = load_pin(root)
     prefix = repository + ".4dbase/Resources/"
     expected = {
         prefix + "bin/macOS/oidc-cli": release["assets"]["macos"]["binary_sha256"],
-        prefix + "bin/Windows/oidc-cli.exe": release["assets"]["windows-x64"]["binary_sha256"],
         **{prefix + "licenses/" + Path(notice["path"]).name: notice["sha256"]
            for notice in release["licenses"]},
     }
+    windows_executable = prefix + "bin/Windows/oidc-cli.exe"
+    windows_evidence = windows_executable + ".signing-evidence.json"
     with zipfile.ZipFile(regular(archive)) as packed:
         names = packed.namelist()
         for name, checksum in expected.items():
@@ -361,6 +387,20 @@ def verify_bundle(root, archive, repository):
                     or ("/bin/" in name and stat.S_IMODE(mode) != 0o755)
                     or hashlib.sha256(packed.read(entry)).hexdigest() != checksum):
                 raise ValueError("bundled upstream bytes/mode differ from reviewed release")
+        if names.count(windows_executable) != 1 or names.count(windows_evidence) != 1:
+            raise ValueError("signed Windows executable or central evidence missing or duplicated")
+        entry = packed.getinfo(windows_executable)
+        mode = entry.external_attr >> 16
+        if (not stat.S_ISREG(mode) or entry.file_size > 128 * 1024 * 1024
+                or stat.S_IMODE(mode) != 0o755):
+            raise ValueError("signed Windows executable bytes/mode differ from the deployment tier")
+        evidence = json_object(packed.read(windows_evidence))
+        verify_evidence_bytes(
+            evidence,
+            packed.read(windows_executable),
+            pinned_upstream_sha256=release["assets"]["windows-x64"]["binary_sha256"],
+        )
+        return hashlib.sha256(packed.read(windows_evidence)).hexdigest()
 
 
 def dev_verify(root):

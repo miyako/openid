@@ -207,6 +207,49 @@ class WorkflowTests(unittest.TestCase):
         (self.root / "release-policy.json").unlink()
         self.assertEqual(workflow_contract.validate(self.root)["status"], "passed")
 
+    def test_windows_signing_canary_mutations_fail_closed(self):
+        cases = [
+            lambda d: d["on"].update(push={"branches": ["**"]}),
+            lambda d: d.update(permissions={"contents": "write"}),
+            lambda d: d["concurrency"].update({"cancel-in-progress": True}),
+            lambda d: d["jobs"]["acquire"].update({"runs-on": "ubuntu-24.04"}),
+            lambda d: d["jobs"]["acquire"]["steps"][-1]["with"].update({"retention-days": 7}),
+            lambda d: d["jobs"]["sign"].update(
+                uses="miyako/other/.github/workflows/sign-windows.yml@main"),
+            lambda d: d["jobs"]["sign"]["with"].pop("unsigned-artifact-digest"),
+            lambda d: d["jobs"]["verify"].update(needs=["sign"]),
+            lambda d: d["jobs"]["verify"]["steps"][-1].update(
+                run="python3 scripts/other.py signed-artifact"),
+        ]
+        original = (self.root / ".github/workflows/windows-signing.yml").read_text()
+        for action in cases:
+            with self.subTest(action=action):
+                self.mutate("windows-signing", action)
+                with self.assertRaises(ValueError):
+                    workflow_contract.validate(self.root)
+                (self.root / ".github/workflows/windows-signing.yml").write_text(original)
+        self.assertEqual(workflow_contract.validate(self.root)["status"], "passed")
+
+    def test_publish_windows_signing_steps_cannot_be_removed_or_downgraded(self):
+        path = self.root / ".github/workflows/publish.yml"
+        original = path.read_text()
+        cases = [
+            ("--require-apple-signing --require-windows-signing",
+             "--require-apple-signing"),
+            ("run: python scripts/verify_signed_windows_artifact.py build/windows-signed-raw",
+             "run: echo skipped"),
+            ("cp build/windows-signed-raw/signed/oidc-cli.exe build/windows-signed/oidc-cli.exe",
+             "cp build/windows-signed-raw/signed/oidc-cli.exe build/windows-x64/oidc-cli.exe"),
+            ("artifact-ids: ${{ needs.sign-windows.outputs.signed-artifact-id }}",
+             "artifact-ids: ${{ needs.stage-windows.outputs.artifact-id }}"),
+        ]
+        for before, after in cases:
+            with self.subTest(before=before):
+                path.write_text(original.replace(before, after))
+                with self.assertRaises(ValueError):
+                    workflow_contract.validate(self.root)
+        path.write_text(original)
+
 
 if __name__ == "__main__":
     unittest.main()

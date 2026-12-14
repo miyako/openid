@@ -15,7 +15,9 @@ from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+for entry in (str(ROOT / "tests"), str(ROOT / "scripts")):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
 import external_cli as cli
 import build_provenance
 import sign_release
@@ -440,11 +442,18 @@ class ExternalTests(unittest.TestCase):
             sleep.assert_not_called()
 
     def test_publication_checks_embedded_bytes_and_mode_not_only_evidence(self):
+        from test_delivery import synthetic_pe
+        from test_signed_windows import deployment_evidence, signed_fixture_bytes
         prefix = "openid.4dbase/Resources/"
-        entries = [(prefix + "bin/macOS/oidc-cli", b"mac", 0o755),
-                   (prefix + "bin/Windows/oidc-cli.exe", b"win", 0o755)]
-        for key, data in (("macos", b"mac"), ("windows-x64", b"win")):
+        windows_original = synthetic_pe()
+        windows_signed = signed_fixture_bytes(windows_original)
+        for key, data in (("macos", b"mac"), ("windows-x64", windows_original)):
             self.release["assets"][key]["binary_sha256"] = hashlib.sha256(data).hexdigest()
+        evidence = json.dumps(deployment_evidence(
+            windows_signed, self.release["assets"]["windows-x64"]["binary_sha256"])).encode()
+        entries = [(prefix + "bin/macOS/oidc-cli", b"mac", 0o755),
+                   (prefix + "bin/Windows/oidc-cli.exe", windows_signed, 0o755),
+                   (prefix + "bin/Windows/oidc-cli.exe.signing-evidence.json", evidence, 0o644)]
         for notice in self.release["licenses"]:
             entries.append((prefix + "licenses/" + Path(notice["path"]).name,
                             (self.root / notice["path"]).read_bytes(), 0o644))
@@ -462,7 +471,31 @@ class ExternalTests(unittest.TestCase):
             pack([(entries[0][0], data, mode), *entries[1:]])
             with self.subTest(data=data, mode=mode), self.assertRaises(ValueError):
                 cli.verify_bundle(self.root, archive, "openid")
-        for notice in entries[2:]:
+        pack(entries)
+        for data, mode in ((b"tampered", 0o755), (windows_original, 0o755), (windows_signed, 0o644)):
+            pack([(entries[1][0], data, mode), *entries[:1], *entries[2:]])
+            with self.subTest(data=data, mode=mode), self.assertRaises(ValueError):
+                cli.verify_bundle(self.root, archive, "openid")
+        pack([entry for entry in entries if entry[0] != entries[2][0]])
+        with self.subTest("missing-evidence"), self.assertRaises(ValueError):
+            cli.verify_bundle(self.root, archive, "openid")
+        pack(entries)
+        for mutation in ({"signature": {"timestamped": False}},
+                         {"signature": {"subject": "CN=Attacker"}},
+                         {"signature": {"profile_eku": "1.2.3"}},
+                         {"signed_sha256": hashlib.sha256(b"other").hexdigest()},
+                         {"original_sha256": "0" * 64}):
+            mutated = json.loads(evidence)
+            for key, value in mutation.items():
+                if key == "signature":
+                    mutated["files"][0]["signature"].update(value)
+                else:
+                    mutated["files"][0][key] = value
+            pack([(entries[2][0], json.dumps(mutated).encode(), 0o644), *entries[:2], *entries[3:]])
+            with self.subTest(evidence=sorted(mutation)), self.assertRaises(ValueError):
+                cli.verify_bundle(self.root, archive, "openid")
+        pack(entries)
+        for notice in entries[3:]:
             pack([entry for entry in entries if entry[0] != notice[0]])
             with self.subTest(missing=notice[0]), self.assertRaisesRegex(ValueError, "license missing"):
                 cli.verify_bundle(self.root, archive, "openid")

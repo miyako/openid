@@ -12,7 +12,7 @@ notarization check now passes.
 | Exact reviewed archive and executable SHA256 | Required | Required | Required |
 | Upstream macOS resource | Original signed universal executable | Same original signed universal executable | Not applicable |
 | Strict cryptographic signature, all architectures | Required | Required | Not applicable |
-| Developer ID, team `Y69CWUC25B`, hardened runtime, secure timestamps | Required for both slices | Required for both slices | No Authenticode signing configured |
+| Developer ID, team `Y69CWUC25B`, hardened runtime, secure timestamps | Required for both slices | Required for both slices | No local Authenticode signing in acquisition; release deployment tier below |
 | Pinned upstream receipt, status `Accepted`, exact universal binary binding | Required | Required | Not applicable |
 | Online `--check-notarization` and explicit `=notarized` requirement | Required; failure stops acquisition | **Not performed under the explicit reviewed Intel policy** | Not applicable |
 | Native protocol/version execution | Required | Required | Required |
@@ -28,7 +28,8 @@ Intel evidence must say that the online requirement was **not run by policy**,
 never that it passed. Assembly and release acceptance must preserve and verify
 that distinction. The CLI remains the separately maintained published
 `miyako/oidc-cli` v0.2.0 universal asset; it is not rebuilt, re-signed, thinned
-or reassembled. Windows remains explicitly unsigned.
+or reassembled. Windows acquisition remains the reviewed unsigned pinned bytes;
+release deployment adds the separate central Authenticode tier below.
 
 ## Recorded policy and evidence
 
@@ -55,10 +56,36 @@ binding and adds `external.verification`. Intel records:
 ```
 
 ARM64 records its own policy with all three checks `passed`; Windows records
-its integrity policy with all three Apple checks `not_applicable`. Acceptance
+its integrity policy with all three Apple checks `not_applicable` (acquisition
+tier). Acceptance
 preserves the full manifest at `steps.cli_test_<target>.details`; a passed
 native execution step does not turn Intel's online `not_run` into a pass.
 Publication independently checks the exact target-specific evidence.
+
+## Release Windows Authenticode deployment tier
+
+The acquisition tier above is unchanged: `build/windows-x64/` always keeps the
+exact pinned unsigned v0.2.0 bytes, bound by the `native-windows-integrity-v1`
+policy and native provenance. Releases additionally deploy a **separate
+deployment tier**: the owner's central signing service
+(`miyako/4d-windows-signing`, called through its reusable workflow pinned to
+`64b109de5473650452815bffe045dc2006abfaf4`) Authenticode-signs those exact
+pinned bytes. This is the component owner signing the component's own release
+artifact; it does not re-sign or modify the reviewed upstream release, its
+archive, grant or licensing provenance.
+
+Before assembly, the release workflow verifies the central artifact
+fail-closed (`scripts/verify_signed_windows_artifact.py`): exact artifact
+layout, run/commit/artifact binding, the unsigned artifact digest, the exact
+pinned upstream digest for the original bytes, `original != signed`, the
+reviewed publisher subject, profile EKU, signer/timestamp roots and the pinned
+central policy. Assembly then deploys the signed bytes plus the service's
+evidence JSON as `Resources/bin/Windows/oidc-cli.exe.signing-evidence.json`;
+packaging, final acceptance and publication re-verify the deployment binding
+and the evidence digest. The acceptance report records the step as
+`windows_signing` (publisher, profile EKU, original/signed/evidence SHA256).
+An unsigned Windows fallback never qualifies for a release; CI acceptance
+without staged signing records it as `not_run` and stays nonrelease.
 
 ## Why this exception exists
 
@@ -85,7 +112,10 @@ remains unverified until separately exercised.
 The outer component distribution still requires the existing Developer ID
 signing, Apple notarization and stapled DMG process. This acquisition exception
 does not disable those publication gates, alter signed CLI bytes, or authorize
-a merge, tag or release.
+a merge, tag or release. The Windows deployment tier changes only the Windows
+executable deployed into release packages; macOS Developer ID bytes, the
+upstream grant and licensing provenance and every Apple gate above are
+untouched, and no reviewed upstream file is modified.
 
 Native CLI checks are distinct from native 4D host checks. Hosted tests may
 establish Intel CLI version, bounded timeout and signal-cancellation behavior;

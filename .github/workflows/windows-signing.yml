@@ -1,0 +1,100 @@
+name: Windows signing canary
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: openid-windows-signing-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  acquire:
+    name: Acquire unsigned pinned Windows CLI
+    if: >-
+      github.repository == 'miyako/openid' &&
+      github.repository_id == '1454174084' &&
+      github.repository_owner_id == '1725068' &&
+      github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Acquire the reviewed pinned upstream Windows executable
+        env:
+          CLI_TARGET: windows-x64
+        run: python scripts/external_cli.py acquire --target "$CLI_TARGET"
+        shell: bash
+      - name: Upload the raw unsigned executable
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/windows-x64/oidc-cli.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    name: Sign through the central service
+    needs: acquire
+    if: >-
+      github.repository == 'miyako/openid' &&
+      github.repository_id == '1454174084' &&
+      github.repository_owner_id == '1725068' &&
+      github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.acquire.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.acquire.outputs.artifact-digest }}
+
+  verify:
+    name: Verify signed artifact and evidence
+    needs: [acquire, sign]
+    if: >-
+      github.repository == 'miyako/openid' &&
+      github.repository_id == '1454174084' &&
+      github.repository_owner_id == '1725068' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      SIGNED_ARTIFACT_ID: ${{ needs.sign.outputs.signed-artifact-id }}
+      SIGNED_ARTIFACT_DIGEST: ${{ needs.sign.outputs.signed-artifact-digest }}
+      UNSIGNED_ARTIFACT_ID: ${{ needs.acquire.outputs.artifact-id }}
+      UNSIGNED_ARTIFACT_DIGEST: ${{ needs.acquire.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download the exact signed artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed-artifact-id }}
+          path: signed-artifact
+          merge-multiple: true
+      - name: Verify artifact layout, evidence, pinned upstream binding and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify_signed_windows_artifact.py signed-artifact

@@ -168,10 +168,15 @@ def package(root=ROOT, *, repository=None, tag=None, language=None, development=
             "redistribution_license_review": "unresolved",
         }
     elif config.get("cli_source") == "external-oidc-cli-v1":
-        from external_cli import load_pin, verify_binary, digest
+        from external_cli import load_pin, verify_binary, verify_windows_deployment, digest
         release = load_pin(root)
         verify_binary(root, component / "Resources/bin/macOS" / config["cli"], "macos-arm64")
-        verify_binary(root, component / "Resources/bin/Windows" / (config["cli"] + ".exe"), "windows-x64")
+        windows_exe = component / "Resources/bin/Windows" / (config["cli"] + ".exe")
+        windows_evidence = windows_exe.with_name(windows_exe.name + ".signing-evidence.json")
+        if windows_evidence.is_file():
+            verify_windows_deployment(root, windows_exe, windows_evidence)
+        else:
+            verify_binary(root, windows_exe, "windows-x64")
         for notice in release["licenses"]:
             path = component / "Resources/licenses" / Path(notice["path"]).name
             if not path.is_file() or path.is_symlink() or digest(path) != notice["sha256"]:
