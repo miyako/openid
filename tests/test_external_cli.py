@@ -444,7 +444,7 @@ class ExternalTests(unittest.TestCase):
     def test_publication_checks_embedded_bytes_and_mode_not_only_evidence(self):
         from test_delivery import synthetic_pe
         from test_signed_windows import deployment_evidence, signed_fixture_bytes
-        prefix = "openid.4dbase/Resources/"
+        prefix = "openid.4dbase/Contents/Resources/"
         windows_original = synthetic_pe()
         windows_signed = signed_fixture_bytes(windows_original)
         for key, data in (("macos", b"mac"), ("windows-x64", windows_original)):
@@ -572,7 +572,7 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(archive.parent, fixture.root / "build/development")
         self.assertFalse((fixture.root / "dist/example-component.zip").exists())
         with zipfile.ZipFile(archive) as packed:
-            prefix = "example-component.4dbase/"
+            prefix = "example-component.4dbase/Contents/"
             marker = json.loads(packed.read(prefix + "DEVELOPMENT_ONLY.json"))
             self.assertIs(marker["release_eligible"], False)
             self.assertEqual(marker["upstream_version"], cli.DEV_VERSION)
@@ -585,7 +585,7 @@ class ExternalTests(unittest.TestCase):
                 self.assertFalse(any(name.endswith(".4dm") for name in project.namelist()))
                 self.assertTrue(any("CompiledCode/" in name for name in project.namelist()))
         unpacked = package_component.unpack_for_test(fixture.root, archive)
-        self.assertEqual((unpacked / "Resources/bin/macOS/oidc-cli").read_bytes(), mac.read_bytes())
+        self.assertEqual((unpacked / "Contents/Resources/bin/macOS/oidc-cli").read_bytes(), mac.read_bytes())
         # Development does not relax the production path or compiler provenance.
         with self.assertRaises((ValueError, OSError)):
             package_component.package(fixture.root, repository="owner/example-component", tag="0.1.0")

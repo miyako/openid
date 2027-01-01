@@ -368,7 +368,7 @@ def verify_bundle(root, archive, repository):
     from verify_signed_windows_artifact import verify_evidence_bytes
 
     release = load_pin(root)
-    prefix = repository + ".4dbase/Resources/"
+    prefix = repository + ".4dbase/Contents/Resources/"
     expected = {
         prefix + "bin/macOS/oidc-cli": release["assets"]["macos"]["binary_sha256"],
         **{prefix + "licenses/" + Path(notice["path"]).name: notice["sha256"]

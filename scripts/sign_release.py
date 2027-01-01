@@ -322,13 +322,15 @@ def sign_file(commands, path, identity, keychain, identifier, *, runtime=True):
 
 
 def signing_inputs(root, staged, config):
-    mac = staged / "Resources/bin/macOS" / config["cli"]
+    contents = staged / "Contents"
+    resource_root = contents if contents.is_dir() else staged
+    mac = resource_root / "Resources/bin/macOS" / config["cli"]
     external = config.get("cli_source") == "external-oidc-cli-v1"
     if external:
         from external_cli import verify_binary
         verify_binary(root, mac, "macos-arm64")
     signed = [] if external else [mac]
-    for path in sorted((staged / "Libraries").rglob("*")):
+    for path in sorted((resource_root / "Libraries").rglob("*")):
         if not path.is_file():
             continue
         try:
@@ -344,7 +346,7 @@ def prepare_payload(root, scratch, config, unsigned):
     """Reproduce the unsigned artifact to bind every archive byte to compilation."""
     mirror = scratch / "inputs"
     mirror.mkdir()
-    for name in ("template.json", "package.json", "LICENSE"):
+    for name in ("template.json", "package.json", "LICENSE", "Info.plist"):
         shutil.copy2(root / name, mirror / name)
     if config.get("cli_source") == "external-oidc-cli-v1":
         shutil.copytree(root / "scripts", mirror / "scripts")
@@ -536,7 +538,9 @@ def sign_release(root=ROOT, env=None, *, require_apple_signing=False):
         try:
             payload, staged = prepare_payload(root, scratch, config, unsigned)
             before = snapshot(staged)
-            mac = staged / "Resources/bin/macOS" / config["cli"]
+            contents = staged / "Contents"
+            resource_root = contents if contents.is_dir() else staged
+            mac = resource_root / "Resources/bin/macOS" / config["cli"]
             external = config.get("cli_source") == "external-oidc-cli-v1"
             signed = signing_inputs(root, staged, config)
             relative_paths = [path.relative_to(staged).as_posix() for path in signed]
